@@ -323,10 +323,10 @@ def test_run_concurrent_and_cot(tmp: Path):
     providers.build = CoTStub
     try:
         from benchmark.config import get_model, load_registry  # noqa: PLC0415
-        spec = get_model(load_registry(), "foundry-sonnet-5-5")
+        spec = get_model(load_registry(), "foundry-opus-5")
         out = tmp / "cot_run.jsonl"
         res = runmod.run(
-            "foundry-sonnet-5-5", spec, out,
+            "foundry-opus-5", spec, out,
             scenario_ids=[1], order_ids=["0", "1"], workers=2,
             prompt_preset="guardrailed_v1", preserve_reasoning=True,
         )
