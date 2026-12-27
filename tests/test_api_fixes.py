@@ -206,6 +206,9 @@ def test_openai_responses_chaining():
         def __exit__(self, *a):
             return False
 
+        def __iter__(self):
+            return iter(())
+
         def get_final_response(self):
             return SimpleNamespace(
                 id=f"resp_{self.idx}",

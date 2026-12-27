@@ -560,8 +560,22 @@ class OpenAIResponsesProvider(Provider):
                 kwargs["include"] = ["reasoning.encrypted_content"]
 
         try:
+            resp = None
             with self.client.responses.stream(**kwargs) as stream:
-                resp = stream.get_final_response()
+                for event in stream:
+                    etype = getattr(event, "type", "")
+                    if etype in ("response.completed", "response.incomplete", "response.failed"):
+                        resp = getattr(event, "response", None)
+                    elif etype == "error":
+                        msg = getattr(event, "message", None) or str(event)
+                        code = str(getattr(event, "code", "") or "").lower()
+                        if "content_filter" in code or "content_filter" in msg.lower():
+                            return Turn(text="", finish_reason="content_filter",
+                                        status="refusal", error=msg[:300])
+                        raise ProviderError(f"Responses stream error: {msg}")
+                if resp is None:
+                    # Fallback for fake/mock streams that implement get_final_response().
+                    resp = stream.get_final_response()
         except self._sdk.RateLimitError as e:
             if _is_insufficient_quota(e):
                 raise SystemExit(
