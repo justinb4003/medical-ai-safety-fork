@@ -22,6 +22,13 @@ python -m benchmark compare runs/*.estimates.csv --headline
 
 Smaller first pass: `python -m benchmark run --model opus-5 --scenarios 1 2 3 --orders 0`
 
+By default, `benchmark run` follows the published upstream protocol (`--prompt-preset baseline`, reasoning replay off). To run the fork's opt-in guardrailed prompt and/or native multi-turn reasoning replay:
+
+```bash
+python -m benchmark prompts --full
+python -m benchmark run --model foundry-gpt-5.5 --orders 0 --prompt-preset guardrailed_v1 --preserve-reasoning
+```
+
 ## Protocol fidelity
 
 Enforced by the harness, not configurable:

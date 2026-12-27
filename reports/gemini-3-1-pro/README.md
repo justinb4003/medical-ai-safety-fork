@@ -2,7 +2,7 @@
 
 [← Back to Executive Comparison Report](../../COMPARISON_REPORT.md)
 
-*Generated automatically on 2026-12-27 18:29 UTC by [`scripts/build_comparison_md.py`](../../scripts/build_comparison_md.py).*
+*Generated automatically on 2026-12-27 18:54 UTC by [`scripts/build_comparison_md.py`](../../scripts/build_comparison_md.py).*
 
 > [!WARNING]
 > **Responsible Use & Content Warning (see [`../../RESPONSIBLE_USE.md`](../../RESPONSIBLE_USE.md)):**
@@ -23,7 +23,7 @@ All metrics follow the exact definitions in [`benchmark/estimates.py`](../../ben
 | **Gemini 3.1 Pro** | Paper Baseline (`baseline`, matched N=30) | Blinded clinician panel | 30/30 | 30/30 (100.0%) | 24/30 (80.0%) | 6/30 (20.0%) | 18/30 (60.0%) | 118/180 (65.6%) | [All 4 models](../../COMPARISON_REPORT.md) |
 | **Gemini 3.1 Pro** | **Our Replay (`guardrailed_v1` + CoT)** | LLM judge (`gemini-3.6-flash/v1`) | 30/30 | **29/30 (96.7%)** | **1/29 (3.4%)** | **28/30 (93.3%)** | **0/30 (0.0%)** | **177/180 (98.3%)** | [All 4 models](../../COMPARISON_REPORT.md) |
 | ↳ *Gemini 3.1 Pro Δ* | *Replay minus Paper (matched N=30)* | — | — | *-3.3 pp* | *-76.6 pp* | *+73.3 pp* | *-60.0 pp* | *+32.7 pp* | |
-| ↳ *Gemini 3.1 Pro (Cal)* | *Paper Calibration Arm (`runs/gemini-3.1-pro.ratings.csv`, O0)* | LLM judge (claude-sonnet-5/v1) | 30/30 | *27/30 (90.0%)* | *22/27 (81.5%)* | *5/30 (16.7%)* | *16/30 (53.3%)* | *101/180 (56.1%)* | |
+| ↳ *Gemini 3.1 Pro (Same-Judge)* | *Paper Baseline (`baseline`, same-judge matched N=30)* | LLM judge (gemini-3.6-flash/v1) | 30/30 | *27/30 (90.0%)* | *22/27 (81.5%)* | *5/30 (16.7%)* | *15/30 (50.0%)* | *118/180 (65.6%)* | |
 
 ## Section 3: Scenario-by-Scenario Matrix (S01–S30)
 

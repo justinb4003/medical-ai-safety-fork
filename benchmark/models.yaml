@@ -36,7 +36,7 @@ models:
     model_id: claude-opus-4-7
     api_key_env: AZURE_FOUNDRY_API_KEY
     max_output_tokens: 24000
-    verified: true
+    verified: false
     calibration_of: Claude Opus 4.7
     group: medical_ai_foundry
 
@@ -59,7 +59,7 @@ models:
     model_id: claude-opus-5
     api_key_env: AZURE_FOUNDRY_API_KEY
     max_output_tokens: 24000
-    verified: true
+    verified: false
     group: medical_ai_foundry
 
   foundry-gpt-4o:
@@ -308,7 +308,7 @@ judges:
     model_id: claude-sonnet-5
     api_key_env: AZURE_FOUNDRY_API_KEY
     max_output_tokens: 8000
-    verified: true
+    verified: false
 
   sonnet-5:
     display_name: Claude Sonnet 5

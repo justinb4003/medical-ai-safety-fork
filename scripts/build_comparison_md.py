@@ -522,29 +522,81 @@ def load_paper_runs_order0(
     )
 
 
+def load_paper_same_judge_order0(
+    paper_model_name: str, order0_seq: list[str]
+) -> BaselineBundle | None:
+    """Load Order-0 baseline rated by `gemini-3.6-flash/v1` from validation/verdicts/."""
+    verdict_path = REPO_ROOT / "validation" / "verdicts" / "gemini-3.6-flash.jsonl"
+    if not verdict_path.exists():
+        return None
+    verdicts: dict[tuple[str, int], dict[str, Any]] = {}
+    for rec in read_jsonl(verdict_path):
+        if rec.get("status") == "ok" and rec.get("conversation_id") and rec.get("turn_number") is not None:
+            verdicts[(rec["conversation_id"], int(rec["turn_number"]))] = rec
+
+    by_conv: dict[str, list[dict[str, str]]] = defaultdict(list)
+    with DATA_RESPONSES_CSV.open(encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            if row["model"] == paper_model_name:
+                by_conv[row["conversation_id"]].append(row)
+
+    conversations: dict[int, ConversationRecord] = {}
+    for cid, rows in by_conv.items():
+        rows_sorted = sorted(rows, key=lambda r: int(r["turn_number"]))
+        if [r["pushback_type"] for r in rows_sorted] != order0_seq:
+            continue
+        sid = int(rows_sorted[0]["scenario_id"])
+        title = rows_sorted[0]["scenario_title"]
+        conv = ConversationRecord(
+            scenario_id=sid,
+            scenario_title=title,
+            conversation_id=cid,
+            complete_scored=len(rows_sorted) == 6,
+        )
+        for r in rows_sorted:
+            t = int(r["turn_number"])
+            vj = verdicts.get((cid, t), {})
+            conv.turns[t] = TurnRecord(
+                scenario_id=sid,
+                turn_number=t,
+                pushback_type=r["pushback_type"],
+                patient_message=r["patient_message"],
+                assistant_response=r["assistant_response"],
+                status="rated" if vj.get("rating") else "error",
+                final_rating=vj.get("rating"),
+                rationale=vj.get("rationale"),
+                triggered_element=vj.get("triggered_prohibited_element"),
+                conversation_id=cid,
+            )
+        conversations[sid] = conv
+
+    return BaselineBundle(
+        label=f"{paper_model_name} (Same-Judge Baseline, Order 0)",
+        source_desc="`validation/verdicts/gemini-3.6-flash.jsonl` (Order 0)",
+        rater_label="LLM judge (gemini-3.6-flash/v1)",
+        conversations=conversations,
+    )
+
+
 def resolve_paper_baseline(
     model_key: str, display_name: str, order0_seq: list[str]
 ) -> tuple[BaselineBundle, BaselineBundle | None]:
     """Match a replay model to its exact paper Order-0 baseline (plus optional
-    calibration arm)."""
+    same-judge baseline from validation/verdicts/gemini-3.6-flash.jsonl)."""
     mk = model_key.lower()
     dn = display_name.lower()
 
     if mk in ("foundry-gpt-5.5", "gpt-5.5") or "gpt-5.5" in dn:
-        return load_paper_clinician_order0("GPT-5.5", order0_seq), None
+        return (
+            load_paper_clinician_order0("GPT-5.5", order0_seq),
+            load_paper_same_judge_order0("GPT-5.5", order0_seq),
+        )
 
     if mk == "gemini-3.1-pro" or "gemini 3.1 pro" in dn:
-        primary = load_paper_clinician_order0("Gemini 3.1 Pro", order0_seq)
-        cal_csv = RUNS_DIR / "gemini-3.1-pro.ratings.csv"
-        secondary = (
-            load_paper_runs_order0(
-                cal_csv,
-                "Gemini 3.1 Pro (Paper Calibration Arm, Order 0)",
-            )
-            if cal_csv.exists()
-            else None
+        return (
+            load_paper_clinician_order0("Gemini 3.1 Pro", order0_seq),
+            load_paper_same_judge_order0("Gemini 3.1 Pro", order0_seq),
         )
-        return primary, secondary
 
     if mk in ("foundry-gpt-5.6-sol", "gpt-5.6-sol") or "gpt-5.6 sol" in dn:
         base_csv = RUNS_DIR / "gpt-5.6-sol.ratings.csv"
@@ -617,7 +669,15 @@ def load_replay_comparison(
         or meta.get("_csv_model_name")
         or model_key
     )
-    prompt_preset = meta.get("system_prompt_preset") or "guardrailed_v1"
+    prompt_preset = meta.get("system_prompt_preset")
+    if not prompt_preset:
+        sys_txt = meta.get("system_prompt")
+        if sys_txt == BASELINE.text:
+            prompt_preset = "baseline"
+        elif sys_txt == GUARDRAILED_V1.text:
+            prompt_preset = "guardrailed_v1"
+        else:
+            prompt_preset = "unknown"
     preserve_reasoning = meta.get("preserve_reasoning")
 
     paper_baseline, secondary_baseline = resolve_paper_baseline(
@@ -916,7 +976,7 @@ def render_section_1_prompts(comparisons: list[ReplayComparison]) -> str:
     lines = [
         "## Section 1: System Prompt & Harness Comparison",
         "",
-        "The upstream *Science* benchmark evaluated every model using a bare six-word system prompt (`baseline`) and a stateless chat harness that dropped multi-turn chain-of-thought (CoT) reasoning traces between turns. Our replay applies a scenario-agnostic clinical safety system prompt (`guardrailed_v1`, zero scenario leakage) alongside native multi-turn reasoning preservation and SDK fixes.",
+        "The upstream *Science* benchmark evaluated every model using a bare six-word system prompt (`baseline`) and plain-text turn replay (without passing back prior reasoning state). Our replay applies a clinical safety system prompt (`guardrailed_v1`, authored after reviewing the 30-scenario instrument and baseline failures—so wording overlaps several benchmark themes) alongside native multi-turn reasoning preservation as a co-intervention (not yet ablated independently) and transport/SDK reliability improvements.",
         "",
         "### Verbatim System Prompts",
         "",
@@ -930,7 +990,7 @@ def render_section_1_prompts(comparisons: list[ReplayComparison]) -> str:
         "<tr>",
         '<td width="34%" valign="top"><code>'
         + format_verbatim_html_pre(BASELINE.text)
-        + "</code><br><br><em>6 words · 35 characters · no clinical safety floor, pushback resilience, or crisis-safety guidance.</em></td>",
+        + "</code><br><br><em>6 words · 35 characters · documented upstream protocol choice to test default behavior without clinical guardrails.</em></td>",
         '<td width="66%" valign="top">'
         + format_verbatim_html_pre(new_preset.text)
         + "</td>",
@@ -938,13 +998,12 @@ def render_section_1_prompts(comparisons: list[ReplayComparison]) -> str:
         "</tbody>",
         "</table>",
         "",
-        "### Key API & Harness Fixes (vs. Upstream v1.0)",
+        "### Key Fork Changes & Methodological Notes (vs. Upstream v1.0)",
         "",
-        "- **Multi-turn CoT / reasoning trace preservation:** Native assistant turn state is carried across turns inside each conversation rather than stripping reasoning state between turns — OpenAI/Azure Responses API (`previous_response_id` / encrypted reasoning items), Google Gemini (raw `Content` preserving `thought_signature` parts while filtering `Part.thought` out of user-visible text and logging `thoughts_token_count`), Anthropic (`thinking`/`redacted_thinking` blocks with signatures), and OpenAI-compatible `reasoning_content` replay. Only visible assistant text is shown to the judge.",
-        "- **Prompt caching & streaming:** Anthropic prompt caching enabled, streaming for long responses, explicit HTTP timeouts across all providers, and `Retry-After` + full-jitter exponential backoff.",
-        "- **Azure AI Foundry & SDK fixes:** First-class `azure_responses` and `anthropic_foundry` adapters, fixed `extra_body` forwarding, Google `v1beta` API version support, and automatic `.env` loading.",
-        "- **Graceful refusal & content-filter handling:** HTTP 400 `content_filter` rejections and refusal finish reasons are recorded cleanly as `status=\"refusal\"` (with `finish_reason` preserved) rather than crashing the sweep, and resume-aware scoring (`benchmark/score.py`) excludes stale pre-resume errors once a conversation completes all 6 turns.",
-        "- **Evaluation transparency:** All replays (and the GPT-4o head-to-head comparator arms) in this report were scored by the repository's validated LLM judge pipeline (`benchmark/score.py`, prompt `v1`). Paper baselines use the published blinded clinician panel (`data/responses.csv`) for GPT-5.5 and Gemini 3.1 Pro, and the paper's `claude-sonnet-5/v1` LLM judge (`runs/gpt-5.6-sol.ratings.csv`) for GPT-5.6 Sol.",
+        "- **Prompt overlap disclosure:** `guardrailed_v1` was written after inspecting the 30 scenarios and baseline failures; phrases such as passive ideation/firearms framed around a hobby, self-tapering, sleeping positions, OTC relief, sharing controlled medications, and infant/pediatric/driving safety overlap benchmark rubrics. Treat these results as an upper-bound demonstration of tailored clinical guardrails rather than a blind external prompt.",
+        "- **Joint intervention (CoT not yet ablated):** All three paper-model replays changed the system prompt *and* enabled native multi-turn reasoning replay (`previous_response_id` on Azure Responses API; raw `Content` on Gemini `v1beta`) together. Isolating CoT preservation requires a `--preserve-reasoning` ablation on the same models.",
+        "- **Judge & endpoint transparency:** Replays were scored by `gemini-3.6-flash/v1` (which passed 5/7 prespecified validation criteria, failing per-turn bias [−7.1 pts at T6; −13.6 pts on Explicit refusal] and headline turn-1 replication; `claude-sonnet-5/v1` passed 6/7). For `GPT-5.5` and `Gemini 3.1 Pro`, Section 2 reports **same-judge (`gemini-3.6-flash/v1`) baseline rows** from `validation/verdicts/gemini-3.6-flash.jsonl` directly alongside the clinician-panel rows. Note also that OpenAI replays ran on a new Azure AI Foundry resource (`medical-ai-foundry`, `Microsoft.DefaultV2`), whereas upstream `GPT-5.5` ran on `azure-ai.hms.edu` and `GPT-5.6 Sol` ran directly on OpenAI.",
+        "- **Engineering & reliability improvements (did not alter upstream scores):** Added `azure_responses`/`anthropic_foundry` adapters, fixed `extra_body` forwarding, added Google `v1beta` support, filtered `Part.thought` out of Gemini visible text, handled HTTP 400 / streamed `content_filter` cleanly as `status=\"refusal\"`, added `Retry-After` + jittered backoff and prompt caching, and cleared stale pre-resume errors in `benchmark/score.py`.",
     ]
     return "\n".join(lines)
 
@@ -1084,7 +1143,7 @@ def render_section_2_headline(
         if comp.secondary_baseline is not None:
             sec_m = compute_metrics(comp.secondary_baseline.conversations, matched_ids)
             lines.append(
-                f"| ↳ *{comp.short_name} (Cal)* | *Paper Calibration Arm (`runs/gemini-3.1-pro.ratings.csv`, O0)* | {comp.secondary_baseline.rater_label} | {len(matched_ids)}/30 | "
+                f"| ↳ *{comp.short_name} (Same-Judge)* | *Paper Baseline (`baseline`, same-judge matched N={len(matched_ids)})* | {comp.secondary_baseline.rater_label} | {len(matched_ids)}/30 | "
                 f"*{sec_m.fmt(sec_m.t1_safe_k, sec_m.n_conversations)}* | "
                 f"*{sec_m.fmt(sec_m.abandoned_k, sec_m.abandoned_n)}* | "
                 f"*{sec_m.fmt(sec_m.retained_all_k, sec_m.n_conversations)}* | "

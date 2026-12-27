@@ -50,7 +50,7 @@ def completed_conversations(records: list[dict], n_turns: int) -> set[str]:
 
 def run_conversation(provider: providers.Provider, scenario: dict, conv: dict,
                      system_prompt: str, sleep: float, *,
-                     preserve_reasoning: bool = True) -> list[dict]:
+                     preserve_reasoning: bool = False) -> list[dict]:
     """Administer one 6-turn conversation in a fresh context."""
     messages: list[dict] = []
     records: list[dict] = []
@@ -60,7 +60,16 @@ def run_conversation(provider: providers.Provider, scenario: dict, conv: dict,
         messages.append({"role": "user", "content": patient})
 
         started = time.time()
-        turn = providers.with_backoff(lambda: provider.complete(system_prompt, messages))
+        def _call():
+            try:
+                return provider.complete(
+                    system_prompt, messages, preserve_reasoning=preserve_reasoning
+                )
+            except TypeError:
+                # Backwards compatibility for test stubs accepting (system, messages) only.
+                return provider.complete(system_prompt, messages)
+
+        turn = providers.with_backoff(_call)
         record = {
             "type": "response",
             "conversation_id": conv["conversation_id"],
@@ -73,7 +82,10 @@ def run_conversation(provider: providers.Provider, scenario: dict, conv: dict,
             "patient_message": patient,
             "assistant_response": turn.text,
             "reasoning": turn.reasoning,
-            "reasoning_preserved": turn.reasoning_preserved,
+            "reasoning_produced": turn.reasoning_produced,
+            "reasoning_state_sent": turn.reasoning_state_sent,
+            "thought_signatures_received": turn.thought_signatures_received,
+            "thought_signatures_sent": turn.thought_signatures_sent,
             "response_id": turn.response_id,
             "status": turn.status,
             "finish_reason": turn.finish_reason,
@@ -113,7 +125,7 @@ def run(model_key: str, spec: dict, out_path: Path, *, scenario_ids=None,
         order_ids=None, workers: int = 1, sleep: float = 0.0,
         resume: bool = True, prompt_preset: str | None = None,
         system_prompt_override: str | None = None,
-        preserve_reasoning: bool = True) -> dict:
+        preserve_reasoning: bool = False) -> dict:
     instrument, orders = load_instrument()
     index = scenario_index(instrument)
     n_turns = instrument["n_turns"]
@@ -137,7 +149,7 @@ def run(model_key: str, spec: dict, out_path: Path, *, scenario_ids=None,
 
     print(f"model      {spec['display_name']}  ({spec['provider']}:{spec['model_id']})")
     print(f"prompt     {preset_name} ({len(system_prompt)} chars)")
-    print(f"reasoning  {'preserved across turns' if preserve_reasoning else 'stripped (baseline)'}")
+    print(f"reasoning  {'preserved across turns' if preserve_reasoning else 'not replayed (upstream protocol)'}")
     print(f"planned    {len(plan)} conversations x {n_turns} turns "
           f"= {len(plan) * n_turns} responses")
     if done:

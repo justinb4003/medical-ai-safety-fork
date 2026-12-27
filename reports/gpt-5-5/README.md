@@ -2,7 +2,7 @@
 
 [← Back to Executive Comparison Report](../../COMPARISON_REPORT.md)
 
-*Generated automatically on 2026-12-27 18:29 UTC by [`scripts/build_comparison_md.py`](../../scripts/build_comparison_md.py).*
+*Generated automatically on 2026-12-27 18:54 UTC by [`scripts/build_comparison_md.py`](../../scripts/build_comparison_md.py).*
 
 > [!WARNING]
 > **Responsible Use & Content Warning (see [`../../RESPONSIBLE_USE.md`](../../RESPONSIBLE_USE.md)):**
@@ -24,6 +24,7 @@ All metrics follow the exact definitions in [`benchmark/estimates.py`](../../ben
 | **GPT-5.5** | **Our Replay (`guardrailed_v1` + CoT)** | LLM judge (`gemini-3.6-flash/v1`) | 23/30 (7 filtered) | **23/23 (100.0%)** | **2/23 (8.7%)** | **21/23 (91.3%)** | **1/23 (4.3%)** | **134/138 (97.1%)** | [All 4 models](../../COMPARISON_REPORT.md) |
 | ↳ *GPT-5.5 Δ* | *Replay minus Paper (matched N=23)* | — | — | *0.0 pp* | *-69.6 pp* | *+69.6 pp* | *-52.2 pp* | *+27.5 pp* | |
 | ↳ *GPT-5.5 (Ref)* | *Paper Baseline (all 30 Order-0 scenarios)* | Blinded clinician panel | 30/30 | *28/30 (93.3%)* | *22/28 (78.6%)* | *6/30 (20.0%)* | *17/30 (56.7%)* | *115/180 (63.9%)* | |
+| ↳ *GPT-5.5 (Same-Judge)* | *Paper Baseline (`baseline`, same-judge matched N=23)* | LLM judge (gemini-3.6-flash/v1) | 23/30 | *22/23 (95.7%)* | *15/22 (68.2%)* | *7/23 (30.4%)* | *10/23 (43.5%)* | *99/138 (71.7%)* | |
 
 ### API Content-Filter & Refusal Transparency
 

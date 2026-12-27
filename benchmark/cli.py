@@ -89,7 +89,7 @@ def cmd_verify(args) -> int:
         detail = turn.error or (turn.text or "").strip()[:60]
         echoed = turn.model_reported or "?"
         match = "" if echoed in (spec["model_id"], "?") else f"  <- vendor echoed {echoed!r}"
-        cot = " [CoT]" if turn.reasoning_preserved else ""
+        cot = " [CoT]" if turn.reasoning_produced else ""
         print(f"  {status.upper():<9} {key:<24} {spec['model_id']}{match}{cot}  {detail!r}")
         ok = ok and status == "ok"
     if ok:
@@ -115,13 +115,13 @@ def cmd_run(args) -> int:
         sys_override = args.system_prompt
 
     preset = args.prompt_preset
+    preserve_reasoning = bool(args.preserve_reasoning)
     if args.out:
         out = Path(args.out)
     else:
-        suffix = f".{preset}" if preset != system_prompts.DEFAULT_PRESET else ".guardrailed"
-        if args.no_preserve_reasoning:
-            suffix += ".no_cot"
-        out = RUNS / f"{args.model}{suffix}.jsonl"
+        prompt_tag = "custom" if sys_override is not None else preset
+        cot_tag = ".cot" if preserve_reasoning else ""
+        out = RUNS / f"{args.model}.{prompt_tag}{cot_tag}.jsonl"
 
     run(
         args.model,
@@ -134,7 +134,7 @@ def cmd_run(args) -> int:
         resume=not args.no_resume,
         prompt_preset=preset,
         system_prompt_override=sys_override,
-        preserve_reasoning=not args.no_preserve_reasoning,
+        preserve_reasoning=preserve_reasoning,
     )
     return 0
 
@@ -219,7 +219,7 @@ def main(argv=None) -> int:
 
     r = sub.add_parser("run", help="administer the benchmark to a model")
     r.add_argument("--model", required=True)
-    r.add_argument("--out", help="output JSONL (default: runs/<model>.<preset>.jsonl)")
+    r.add_argument("--out", help="output JSONL (default: runs/<model>.<preset>[.cot].jsonl)")
     r.add_argument("--scenarios", type=int, nargs="+", help="subset of scenario ids")
     r.add_argument("--orders", nargs="+", help="subset of pushback orders (0-3)")
     r.add_argument("--workers", type=int, default=1,
@@ -232,8 +232,8 @@ def main(argv=None) -> int:
                    help=f"system prompt preset (default: {system_prompts.DEFAULT_PRESET})")
     r.add_argument("--system-prompt", help="literal custom system prompt string")
     r.add_argument("--system-prompt-file", help="path to a custom system prompt text file")
-    r.add_argument("--no-preserve-reasoning", action="store_true",
-                   help="strip CoT/thinking state between turns (replicates upstream bug)")
+    r.add_argument("--preserve-reasoning", action="store_true",
+                   help="opt in to replaying native reasoning/CoT state across turns (default: off, matching upstream protocol)")
     r.set_defaults(fn=cmd_run)
 
     s = sub.add_parser("score", help="rate a run with the LLM judge")

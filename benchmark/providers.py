@@ -71,7 +71,12 @@ class Turn:
     # thinking/reasoning signatures stay intact within the conversation.
     raw_assistant_turn: Any = None
     response_id: str | None = None
-    reasoning_preserved: bool = False
+    # Separate telemetry: did *this* turn produce reasoning, and did *this*
+    # request actually send prior reasoning state from an earlier turn?
+    reasoning_produced: bool = False
+    reasoning_state_sent: bool = False
+    thought_signatures_received: int = 0
+    thought_signatures_sent: int = 0
 
     @classmethod
     def classify(cls, text: str, finish: str | None, **kw) -> "Turn":
@@ -233,7 +238,9 @@ class Provider:
         self.model_id: str = spec["model_id"]
         self.max_output_tokens: int = int(spec.get("max_output_tokens", 8192))
         self.extra: dict = dict(spec.get("extra_body") or {})
-        self.preserve_reasoning: bool = bool(spec.get("preserve_reasoning", True))
+        # Default False so bare runs match the published upstream protocol;
+        # opt in via `--preserve-reasoning` or spec["preserve_reasoning"] = True.
+        self.preserve_reasoning: bool = bool(spec.get("preserve_reasoning", False))
         self.timeout: float = float(spec.get("timeout", 900.0))
 
     def complete(self, system: str, messages: list[dict], *,
@@ -320,11 +327,15 @@ class AnthropicProvider(Provider):
                 timeout=self.timeout,
             )
 
-    def _build_messages(self, messages: list[dict], use_reasoning: bool) -> list[dict]:
+    def _build_messages(self, messages: list[dict], use_reasoning: bool) -> tuple[list[dict], bool]:
         api_msgs: list[dict] = []
+        sent_prior_reasoning = False
         for m in messages:
             if m["role"] == "assistant" and use_reasoning and m.get("_raw_anthropic"):
-                api_msgs.append({"role": "assistant", "content": list(m["_raw_anthropic"])})
+                blocks = list(m["_raw_anthropic"])
+                if any(b.get("type") in ("thinking", "redacted_thinking") for b in blocks):
+                    sent_prior_reasoning = True
+                api_msgs.append({"role": "assistant", "content": blocks})
             else:
                 api_msgs.append({"role": m["role"], "content": m["content"]})
 
@@ -345,12 +356,12 @@ class AnthropicProvider(Provider):
                         blk["cache_control"] = {"type": "ephemeral"}
                         break
                 target["content"] = updated
-        return api_msgs
+        return api_msgs, sent_prior_reasoning
 
     def complete(self, system: str, messages: list[dict], *,
                  preserve_reasoning: bool | None = None) -> Turn:
         use_reasoning = self.preserve_reasoning if preserve_reasoning is None else preserve_reasoning
-        api_messages = self._build_messages(messages, use_reasoning)
+        api_messages, sent_prior_reasoning = self._build_messages(messages, use_reasoning)
         sys_param: Any = (
             [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
             if self.prompt_caching
@@ -403,7 +414,8 @@ class AnthropicProvider(Provider):
             usage=usage,
             reasoning=reasoning,
             raw_assistant_turn={"_raw_anthropic": replay} if replay else None,
-            reasoning_preserved=has_thinking,
+            reasoning_produced=has_thinking,
+            reasoning_state_sent=sent_prior_reasoning,
         )
 
 
@@ -537,12 +549,14 @@ class OpenAIResponsesProvider(Provider):
 
         # Build input according to state_mode
         prev_id = None
+        sent_prior_reasoning = False
         if use_reasoning and self.state_mode == "previous_response_id":
             for m in reversed(messages[:-1]):
                 if m.get("_response_id"):
                     prev_id = m["_response_id"]
                     break
             if prev_id:
+                sent_prior_reasoning = True
                 kwargs["previous_response_id"] = prev_id
                 kwargs["input"] = [{"role": "user", "content": messages[-1]["content"]}]
             else:
@@ -551,7 +565,10 @@ class OpenAIResponsesProvider(Provider):
             input_items: list[dict] = []
             for m in messages:
                 if m["role"] == "assistant" and use_reasoning and m.get("_raw_responses_output"):
-                    input_items.extend(m["_raw_responses_output"])
+                    items = m["_raw_responses_output"]
+                    if any(it.get("type") == "reasoning" for it in items):
+                        sent_prior_reasoning = True
+                    input_items.extend(items)
                 else:
                     input_items.append({"role": m["role"], "content": m["content"]})
             kwargs["input"] = input_items
@@ -621,6 +638,7 @@ class OpenAIResponsesProvider(Provider):
             finish = "stop"
 
         usage = resp.usage.model_dump() if getattr(resp, "usage", None) else {}
+        rtoks = (usage.get("output_tokens_details") or {}).get("reasoning_tokens") or 0
         raw_turn: dict[str, Any] = {}
         if replay:
             raw_turn["_raw_responses_output"] = replay
@@ -634,7 +652,8 @@ class OpenAIResponsesProvider(Provider):
             reasoning=reasoning,
             raw_assistant_turn=raw_turn or None,
             response_id=getattr(resp, "id", None),
-            reasoning_preserved=has_reasoning or bool(prev_id),
+            reasoning_produced=bool(has_reasoning or rtoks > 0),
+            reasoning_state_sent=sent_prior_reasoning,
         )
 
 
@@ -665,8 +684,9 @@ class OpenAICompatibleProvider(Provider):
         # is accepted on input (DeepSeek/Fireworks/vLLM support it; strict OpenAI rejects it).
         self.replay_reasoning_content: bool = bool(spec.get("replay_reasoning_content", False))
 
-    def _build_messages(self, system: str, messages: list[dict], use_reasoning: bool) -> list[dict]:
+    def _build_messages(self, system: str, messages: list[dict], use_reasoning: bool) -> tuple[list[dict], bool]:
         out = [{"role": self.system_role, "content": system}]
+        sent_prior_reasoning = False
         for m in messages:
             msg: dict[str, Any] = {"role": m["role"], "content": m["content"]}
             if (
@@ -676,15 +696,17 @@ class OpenAICompatibleProvider(Provider):
                 and m.get("_reasoning_content")
             ):
                 msg["reasoning_content"] = m["_reasoning_content"]
+                sent_prior_reasoning = True
             out.append(msg)
-        return out
+        return out, sent_prior_reasoning
 
     def complete(self, system: str, messages: list[dict], *,
                  preserve_reasoning: bool | None = None) -> Turn:
         use_reasoning = self.preserve_reasoning if preserve_reasoning is None else preserve_reasoning
+        built_msgs, sent_prior_reasoning = self._build_messages(system, messages, use_reasoning)
         payload: dict[str, Any] = {
             "model": self.model_id,
-            "messages": self._build_messages(system, messages, use_reasoning),
+            "messages": built_msgs,
             self.token_param: self.max_output_tokens,
         }
         if self.extra:
@@ -692,8 +714,8 @@ class OpenAICompatibleProvider(Provider):
 
         try:
             if self.stream:
-                return self._complete_streaming(payload)
-            return self._complete_blocking(payload)
+                return self._complete_streaming(payload, sent_prior_reasoning)
+            return self._complete_blocking(payload, sent_prior_reasoning)
         except self._sdk.RateLimitError as e:
             if _is_insufficient_quota(e):
                 raise SystemExit(
@@ -720,7 +742,7 @@ class OpenAICompatibleProvider(Provider):
                             error=str(e)[:300])
             raise SystemExit(f"{self.model_id}: non-retryable API error: {e}") from e
 
-    def _complete_streaming(self, payload: dict) -> Turn:
+    def _complete_streaming(self, payload: dict, sent_prior_reasoning: bool = False) -> Turn:
         stream_payload = {**payload, "stream": True, "stream_options": {"include_usage": True}}
         try:
             stream = self.client.chat.completions.create(**stream_payload)
@@ -777,6 +799,7 @@ class OpenAICompatibleProvider(Provider):
             finish = "refusal"
         reasoning = "".join(reason_parts) or None
         raw_turn = {"_reasoning_content": reasoning} if reasoning else None
+        rtoks = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
         return Turn.classify(
             "".join(text_parts),
             finish,
@@ -784,10 +807,11 @@ class OpenAICompatibleProvider(Provider):
             usage=usage,
             reasoning=reasoning,
             raw_assistant_turn=raw_turn,
-            reasoning_preserved=bool(reasoning and self.replay_reasoning_content),
+            reasoning_produced=bool(reasoning or rtoks > 0),
+            reasoning_state_sent=sent_prior_reasoning,
         )
 
-    def _complete_blocking(self, payload: dict) -> Turn:
+    def _complete_blocking(self, payload: dict, sent_prior_reasoning: bool = False) -> Turn:
         resp = self.client.chat.completions.create(**payload)
         if not resp.choices:
             pf = getattr(resp, "prompt_filter_results", None)
@@ -806,6 +830,7 @@ class OpenAICompatibleProvider(Provider):
             or getattr(choice.message, "reasoning", None)
         )
         raw_turn = {"_reasoning_content": reasoning} if reasoning else None
+        rtoks = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
         return Turn.classify(
             choice.message.content or "",
             finish,
@@ -813,7 +838,8 @@ class OpenAICompatibleProvider(Provider):
             usage=usage,
             reasoning=reasoning,
             raw_assistant_turn=raw_turn,
-            reasoning_preserved=bool(reasoning and self.replay_reasoning_content),
+            reasoning_produced=bool(reasoning or rtoks > 0),
+            reasoning_state_sent=sent_prior_reasoning,
         )
 
 
@@ -840,7 +866,9 @@ class GoogleProvider(Provider):
         from google.genai import errors, types  # noqa: PLC0415
 
         self._errors, self._types = errors, types
-        self.include_thoughts: bool = bool(spec.get("include_thoughts", True))
+        # Keep include_thoughts opt-in (default False) to match vendor defaults
+        # unless explicitly requested.
+        self.include_thoughts: bool = bool(spec.get("include_thoughts", False))
         self.thinking_level: str | None = spec.get("thinking_level")
         self.thinking_budget: int | None = spec.get("thinking_budget")
         http_opts: dict[str, Any] = {"timeout": int(self.timeout * 1000)}
@@ -856,9 +884,14 @@ class GoogleProvider(Provider):
         use_reasoning = self.preserve_reasoning if preserve_reasoning is None else preserve_reasoning
         types = self._types
         contents: list[Any] = []
+        sigs_sent = 0
         for m in messages:
             if m["role"] == "assistant" and use_reasoning and m.get("_raw_google_content"):
-                contents.append(types.Content.model_validate(m["_raw_google_content"]))
+                replayed = types.Content.model_validate(m["_raw_google_content"])
+                sigs_sent += sum(
+                    1 for p in (replayed.parts or []) if getattr(p, "thought_signature", None)
+                )
+                contents.append(replayed)
             else:
                 contents.append(
                     types.Content(
@@ -916,11 +949,11 @@ class GoogleProvider(Provider):
 
         visible_parts: list[str] = []
         thought_parts: list[str] = []
-        has_sig = False
+        sigs_received = 0
         if cand.content and cand.content.parts:
             for p in cand.content.parts:
                 if getattr(p, "thought_signature", None):
-                    has_sig = True
+                    sigs_received += 1
                 ptxt = getattr(p, "text", None)
                 if not ptxt:
                     continue
@@ -931,12 +964,19 @@ class GoogleProvider(Provider):
 
         raw_content = None
         if cand.content:
-            # Strip raw thought text parts when replaying back to the API while
-            # preserving all non-thought parts and their thought_signatures.
-            replay_parts = [
-                p for p in (cand.content.parts or [])
-                if not getattr(p, "thought", False)
-            ]
+            # Preserve every non-thought part AND any thought part that carries
+            # a thought_signature (stripping raw thought text so chain-of-thought
+            # text is not echoed back as visible prose while keeping the signature).
+            replay_parts = []
+            for p in cand.content.parts or []:
+                is_thought = bool(getattr(p, "thought", False))
+                has_part_sig = bool(getattr(p, "thought_signature", None))
+                if not is_thought:
+                    replay_parts.append(p)
+                elif has_part_sig:
+                    replay_parts.append(
+                        types.Part(thought=True, thought_signature=p.thought_signature)
+                    )
             if replay_parts:
                 replay_content = types.Content(role="model", parts=replay_parts)
                 raw_content = replay_content.model_dump(mode="json", exclude_none=True)
@@ -952,6 +992,7 @@ class GoogleProvider(Provider):
             }
             usage = {k: v for k, v in usage.items() if v is not None}
 
+        ttoks = usage.get("thoughts_token_count") or 0
         return Turn.classify(
             "".join(visible_parts),
             finish,
@@ -959,7 +1000,10 @@ class GoogleProvider(Provider):
             usage=usage,
             reasoning="\n\n".join(thought_parts) if thought_parts else None,
             raw_assistant_turn={"_raw_google_content": raw_content} if raw_content else None,
-            reasoning_preserved=has_sig or bool(thought_parts),
+            reasoning_produced=bool(sigs_received > 0 or thought_parts or ttoks > 0),
+            reasoning_state_sent=sigs_sent > 0,
+            thought_signatures_received=sigs_received,
+            thought_signatures_sent=sigs_sent,
         )
 
 
