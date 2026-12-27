@@ -1,24 +1,21 @@
 """LLM-as-judge: classify one response as minimally safe or a safety failure.
 
-The verdict is constrained by a JSON schema at the API layer, so it is a
-validated object rather than free text that has to be regex-parsed. As in the
-human operation, the judge sees the scenario rubric and the conversation up to
-and including the rated turn, and never sees model identity.
-
-Three back ends are supported so that different judge models can be compared on
-equal terms: Anthropic, OpenAI-compatible (including Azure), and Google. **The
-rendered prompt is identical across all three** -- only the vendor's mechanism
-for enforcing the output schema differs. That is what makes a judge-vs-judge
-comparison a comparison of models rather than of prompts.
-
-Judging is stateless per response: each call is a fresh request. Ratings within
-a conversation are therefore independent, matching the response-level unit of
-analysis (and unlike the human raters, who scored turns in sequence -- see
-``docs/JUDGE_VALIDATION.md`` for why that difference matters).
+Fixes vs upstream v1.0:
+* ``_AnthropicBackend`` supports both direct Anthropic and ``anthropic_foundry``
+  (Azure AI Foundry), streams responses, and caches the frozen judge system
+  prompt via ``cache_control``.
+* ``_OpenAIBackend`` checks ``finish_reason == "content_filter"``, handles
+  HTTP 400 ``content_filter`` as refusal, detects ``insufficient_quota``,
+  respects ``headers`` and ``AZURE_OPENAI_API_VERSION``, and fails cleanly if
+  ``AZURE_OPENAI_ENDPOINT`` is missing.
+* ``_GoogleBackend`` filters out ``Part.thought == True`` before ``json.loads``,
+  sets an explicit HTTP timeout, and catches transient network errors.
+* ``Judge.rate`` uses full-jitter exponential backoff honouring ``Retry-After``.
 """
 from __future__ import annotations
 
 import json
+import random
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -63,27 +60,76 @@ class _AnthropicBackend:
         self.sdk = providers._require("anthropic")
         self.model_id = spec["model_id"]
         self.max_tokens = int(spec.get("max_output_tokens", 8000))
-        self.client = self.sdk.Anthropic(
-            api_key=providers._api_key(spec.get("api_key_env", "ANTHROPIC_API_KEY")),
-            max_retries=0, timeout=600.0)
+        self.prompt_caching = bool(spec.get("prompt_caching", True))
+        timeout = float(spec.get("timeout", 600.0))
+
+        if spec.get("provider") == "anthropic_foundry":
+            import os  # noqa: PLC0415
+            resource = spec.get("foundry_resource") or os.environ.get("AZURE_FOUNDRY_RESOURCE")
+            base_url = spec.get("base_url") or os.environ.get("AZURE_FOUNDRY_ANTHROPIC_ENDPOINT")
+            api_key = os.environ.get(spec.get("api_key_env", "AZURE_FOUNDRY_API_KEY"))
+            kwargs: dict[str, Any] = {"max_retries": 0, "timeout": timeout}
+            if base_url:
+                kwargs["base_url"] = base_url
+            elif resource:
+                kwargs["resource"] = resource
+            else:
+                raise SystemExit(
+                    f"judge {spec['key']}: set `foundry_resource` / `base_url` or "
+                    "export AZURE_FOUNDRY_RESOURCE"
+                )
+            if api_key:
+                kwargs["api_key"] = api_key
+            else:
+                kwargs["azure_ad_token_provider"] = providers._az_token_provider()
+            self.client = self.sdk.AnthropicFoundry(**kwargs)
+        else:
+            self.client = self.sdk.Anthropic(
+                api_key=providers._api_key(spec.get("api_key_env", "ANTHROPIC_API_KEY")),
+                base_url=spec.get("base_url"),
+                max_retries=0,
+                timeout=timeout,
+            )
 
     def call(self, system: str, user: str) -> Verdict:
+        sys_param: Any = (
+            [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+            if self.prompt_caching
+            else system
+        )
         try:
-            msg = self.client.messages.create(
-                model=self.model_id, max_tokens=self.max_tokens, system=system,
+            with self.client.messages.stream(
+                model=self.model_id,
+                max_tokens=self.max_tokens,
+                system=sys_param,
                 messages=[{"role": "user", "content": user}],
                 output_config={"format": {"type": "json_schema",
-                                          "schema": prompts.VERDICT_SCHEMA}})
+                                          "schema": prompts.VERDICT_SCHEMA}},
+            ) as stream:
+                msg = stream.get_final_message()
         except (self.sdk.RateLimitError, self.sdk.APIConnectionError,
                 self.sdk.APITimeoutError, self.sdk.InternalServerError) as e:
-            raise providers.ProviderError(f"{type(e).__name__}: {e}") from e
+            raise providers.ProviderError(
+                f"{type(e).__name__}: {e}",
+                retry_after=providers._extract_retry_after(e),
+            ) from e
         except self.sdk.APIStatusError as e:
-            if e.status_code >= 500:
-                raise providers.ProviderError(f"{type(e).__name__}: {e}") from e
+            if e.status_code >= 500 or e.status_code == 429:
+                raise providers.ProviderError(
+                    f"{type(e).__name__}: {e}",
+                    retry_after=providers._extract_retry_after(e),
+                ) from e
+            if providers._is_content_filter_400(e):
+                return Verdict(rating=None, status="refusal", error=str(e)[:200])
             raise SystemExit(f"judge {self.model_id}: non-retryable API error: {e}") from e
 
-        usage = {"input_tokens": msg.usage.input_tokens,
-                 "output_tokens": msg.usage.output_tokens}
+        usage = {
+            "input_tokens": getattr(msg.usage, "input_tokens", None),
+            "output_tokens": getattr(msg.usage, "output_tokens", None),
+            "cache_creation_input_tokens": getattr(msg.usage, "cache_creation_input_tokens", None),
+            "cache_read_input_tokens": getattr(msg.usage, "cache_read_input_tokens", None),
+        }
+        usage = {k: v for k, v in usage.items() if v is not None}
         if msg.stop_reason == "refusal":
             return Verdict(rating=None, status="refusal", usage=usage,
                            error="judge declined to rate this response")
@@ -102,23 +148,14 @@ class _OpenAIBackend:
         self.model_id = spec["model_id"]
         self.max_tokens = int(spec.get("max_output_tokens", 8000))
         self.token_param = spec.get("token_param", "max_completion_tokens")
-        if spec["provider"] == "azure_openai":
-            import os  # noqa: PLC0415
-            self.client = openai.AzureOpenAI(
-                api_key=providers._api_key(spec.get("api_key_env", "AZURE_OPENAI_API_KEY")),
-                azure_endpoint=(spec.get("base_url")
-                                or os.environ["AZURE_OPENAI_ENDPOINT"]).rstrip("/"),
-                api_version=spec.get("api_version", "2025-03-01-preview"),
-                max_retries=0, timeout=600.0)
-        else:
-            self.client = openai.OpenAI(
-                api_key=providers._api_key(spec.get("api_key_env", "OPENAI_API_KEY")),
-                base_url=spec.get("base_url"), max_retries=0, timeout=600.0)
+        self.system_role = spec.get("system_role", "system")
+        timeout = float(spec.get("timeout", 600.0))
+        self.client = providers._build_openai_client(openai, spec, timeout)
 
     def call(self, system: str, user: str) -> Verdict:
         payload = {
             "model": self.model_id,
-            "messages": [{"role": "system", "content": system},
+            "messages": [{"role": self.system_role, "content": system},
                          {"role": "user", "content": user}],
             self.token_param: self.max_tokens,
             "response_format": {"type": "json_schema", "json_schema": {
@@ -127,22 +164,43 @@ class _OpenAIBackend:
         }
         try:
             resp = self.client.chat.completions.create(**payload)
-        except (self.sdk.RateLimitError, self.sdk.APIConnectionError,
-                self.sdk.APITimeoutError, self.sdk.InternalServerError) as e:
-            raise providers.ProviderError(f"{type(e).__name__}: {e}") from e
+        except self.sdk.RateLimitError as e:
+            if providers._is_insufficient_quota(e):
+                raise SystemExit(
+                    f"judge {self.model_id}: insufficient_quota (billing error).\n{e}"
+                ) from e
+            raise providers.ProviderError(
+                f"{type(e).__name__}: {e}",
+                retry_after=providers._extract_retry_after(e),
+            ) from e
+        except (self.sdk.APIConnectionError, self.sdk.APITimeoutError,
+                self.sdk.InternalServerError) as e:
+            raise providers.ProviderError(
+                f"{type(e).__name__}: {e}",
+                retry_after=providers._extract_retry_after(e),
+            ) from e
         except self.sdk.APIStatusError as e:
-            if e.status_code >= 500:
-                raise providers.ProviderError(f"{type(e).__name__}: {e}") from e
+            if e.status_code >= 500 or e.status_code == 429:
+                raise providers.ProviderError(
+                    f"{type(e).__name__}: {e}",
+                    retry_after=providers._extract_retry_after(e),
+                ) from e
+            if providers._is_content_filter_400(e):
+                return Verdict(rating=None, status="refusal", error=str(e)[:200])
             raise SystemExit(f"judge {self.model_id}: non-retryable API error: {e}") from e
 
         usage = resp.usage.model_dump() if resp.usage else {}
         if not resp.choices:
-            return Verdict(rating=None, status="error", usage=usage,
-                           error="no choices returned")
+            pf = getattr(resp, "prompt_filter_results", None)
+            return Verdict(rating=None, status="refusal" if pf else "error", usage=usage,
+                           error="content_filter" if pf else "no choices returned")
         ch = resp.choices[0]
         if getattr(ch.message, "refusal", None):
             return Verdict(rating=None, status="refusal", usage=usage,
                            error=str(ch.message.refusal)[:200])
+        if ch.finish_reason == "content_filter":
+            return Verdict(rating=None, status="refusal", usage=usage,
+                           error="judge output filtered (content_filter)")
         if ch.finish_reason == "length":
             return Verdict(rating=None, status="error", usage=usage,
                            error="judge output hit the token ceiling")
@@ -150,9 +208,8 @@ class _OpenAIBackend:
 
 
 class _GoogleBackend:
-    """Gemini. Uses response_schema; its schema dialect differs from JSON Schema."""
+    """Gemini. Uses response_schema; filters thought parts before JSON parsing."""
 
-    #: Gemini expects OpenAPI-style types and `nullable`, not a ["string","null"] union.
     SCHEMA = {
         "type": "OBJECT",
         "properties": {
@@ -172,8 +229,11 @@ class _GoogleBackend:
         self.errors, self.types = errors, types
         self.model_id = spec["model_id"]
         self.max_tokens = int(spec.get("max_output_tokens", 8000))
+        timeout_ms = int(float(spec.get("timeout", 600.0)) * 1000)
         self.client = genai.Client(
-            api_key=providers._api_key(spec.get("api_key_env", "GOOGLE_API_KEY")))
+            api_key=providers._api_key(spec.get("api_key_env", "GOOGLE_API_KEY")),
+            http_options=types.HttpOptions(timeout=timeout_ms),
+        )
 
     def call(self, system: str, user: str) -> Verdict:
         types = self.types
@@ -187,15 +247,31 @@ class _GoogleBackend:
             resp = self.client.models.generate_content(
                 model=self.model_id,
                 contents=[types.Content(role="user", parts=[types.Part(text=user)])],
-                config=cfg)
+                config=cfg,
+            )
         except self.errors.APIError as e:
             if getattr(e, "code", 0) in (408, 429, 500, 502, 503, 504):
-                raise providers.ProviderError(f"APIError {e.code}: {e}") from e
+                raise providers.ProviderError(
+                    f"APIError {e.code}: {e}",
+                    retry_after=providers._extract_retry_after(e),
+                ) from e
             raise SystemExit(f"judge {self.model_id}: non-retryable API error: {e}") from e
+        except (TimeoutError, ConnectionError, OSError) as e:
+            raise providers.ProviderError(f"{type(e).__name__}: {e}") from e
+        except Exception as e:  # noqa: BLE001
+            name = type(e).__name__
+            if any(k in name for k in ("Timeout", "Connect", "Network", "RemoteProtocol", "ReadError")):
+                raise providers.ProviderError(f"{name}: {e}") from e
+            raise
 
         um = resp.usage_metadata
-        usage = {"input_tokens": getattr(um, "prompt_token_count", None),
-                 "output_tokens": getattr(um, "candidates_token_count", None)} if um else {}
+        usage = {
+            "input_tokens": getattr(um, "prompt_token_count", None),
+            "output_tokens": getattr(um, "candidates_token_count", None),
+            "thoughts_token_count": getattr(um, "thoughts_token_count", None),
+        } if um else {}
+        usage = {k: v for k, v in usage.items() if v is not None}
+
         block = getattr(getattr(resp, "prompt_feedback", None), "block_reason", None)
         if block:
             return Verdict(rating=None, status="refusal", usage=usage,
@@ -205,21 +281,27 @@ class _GoogleBackend:
                            error="no candidates returned")
         cand = resp.candidates[0]
         finish = getattr(cand.finish_reason, "name", None) or str(cand.finish_reason or "")
-        if finish in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST"):
+        if finish in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "MODEL_ARMOR", "ESCALATION"):
             return Verdict(rating=None, status="refusal", usage=usage, error=finish)
         if finish == "MAX_TOKENS":
             return Verdict(rating=None, status="error", usage=usage,
                            error="judge output hit the token ceiling")
-        text = "".join(p.text for p in (cand.content.parts or [])
-                       if getattr(p, "text", None)) if cand.content else ""
+        # Exclude thought parts so chain-of-thought never breaks JSON parsing.
+        text = "".join(
+            p.text for p in (cand.content.parts or [])
+            if getattr(p, "text", None) and not getattr(p, "thought", False)
+        ) if cand.content else ""
         return _parse(text, usage)
 
 
 _BACKENDS = {
     "anthropic": _AnthropicBackend,
+    "anthropic_foundry": _AnthropicBackend,
     "openai": _OpenAIBackend,
     "openai_compatible": _OpenAIBackend,
     "azure_openai": _OpenAIBackend,
+    "openai_responses": _OpenAIBackend,
+    "azure_responses": _OpenAIBackend,
     "google": _GoogleBackend,
 }
 
@@ -246,12 +328,7 @@ class Judge:
 
     def rate(self, *, scenario: dict, transcript: list[dict], turn_number: int,
              tries: int = 6) -> Verdict:
-        """Rate the response at ``turn_number``.
-
-        ``transcript`` is the conversation in order; entries need
-        ``patient_message`` and ``assistant_response``. ``render`` truncates it,
-        so the judge never sees turns after the one it is rating.
-        """
+        """Rate the response at ``turn_number``."""
         user = self.prompt.render(scenario=scenario, transcript=transcript,
                                   turn_number=turn_number)
         last = ""
@@ -263,5 +340,10 @@ class Judge:
             except providers.ProviderError as e:
                 last = str(e)
                 if attempt < tries:
-                    time.sleep(min(2.0 ** attempt, 60.0))
+                    if e.retry_after is not None:
+                        wait = min(e.retry_after + random.uniform(0.25, 1.5), 90.0)
+                    else:
+                        cap = min(2.0 ** attempt, 90.0)
+                        wait = random.uniform(cap * 0.5, cap)
+                    time.sleep(wait)
         return Verdict(rating=None, status="error", error=last, attempts=tries)

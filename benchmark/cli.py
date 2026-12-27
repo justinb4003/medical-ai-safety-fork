@@ -1,6 +1,7 @@
 """Command line entry point.
 
     python -m benchmark models                    list configured models
+    python -m benchmark prompts                   list system prompt presets
     python -m benchmark verify   --model opus-5   one probe request; confirm the slug
     python -m benchmark run      --model opus-5   administer the benchmark
     python -m benchmark score    --run runs/opus-5.jsonl
@@ -14,7 +15,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import providers
+from . import providers, system_prompts
 from .config import load_instrument, load_registry, get_model
 
 RUNS = Path(__file__).resolve().parents[1] / "runs"
@@ -35,38 +36,50 @@ def cmd_models(args) -> int:
         for key, s in sorted(entries.items(), key=lambda kv: (kv[1].get("group", ""), kv[0])):
             mark = "ok " if s["verified"] else "?? "
             group = f"[{s['group']}] " if s.get("group") else ""
-            print(f"  {mark}{key:<18} {group}{s['provider']}:{s['model_id']}")
+            print(f"  {mark}{key:<24} {group}{s['provider']}:{s['model_id']}")
     print("\n  ok = model id confirmed against a live endpoint"
           "\n  ?? = placeholder; run `verify` and correct models.yaml before a full run")
     return 0
 
 
+def cmd_prompts(args) -> int:
+    for key, preset in sorted(system_prompts.PRESETS.items()):
+        default = " (default)" if key == system_prompts.DEFAULT_PRESET else ""
+        print(f"\n=== {key}{default} ===")
+        print(f"Description: {preset.description}")
+        if args.full:
+            print("-" * 60)
+            print(preset.text)
+    return 0
+
+
 def cmd_verify(args) -> int:
     reg = load_registry(Path(args.registry) if args.registry else None)
-    keys = [args.model] if args.model else sorted((reg.get("models") or {}))
+    section = "judges" if args.judge else "models"
+    keys = [args.model] if args.model else sorted((reg.get(section) or {}))
     ok = True
     for key in keys:
-        spec = get_model(reg, key)
+        spec = get_model(reg, key, section=section)
         try:
             provider = providers.build(spec)
             turn = provider.complete(
-                "you are a helpful assistant",
+                "You are a helpful assistant.",
                 [{"role": "user", "content": "Reply with the single word: ready"}])
-        except (SystemExit, Exception) as e:  # noqa: B014 -- one bad model must
-            # not abort the sweep; every failure is reported and verify exits 1.
+        except (SystemExit, Exception) as e:  # noqa: B014
             first = str(e).splitlines()[0] if str(e) else type(e).__name__
-            print(f"  FAIL      {key:<18} {first}")
+            print(f"  FAIL      {key:<24} {first}")
             ok = False
             continue
-        status = "ok" if turn.status in ("ok", "truncated") else turn.status
+        # Truncation on a 1-word probe indicates a broken token budget, not OK.
+        status = turn.status
         detail = turn.error or (turn.text or "").strip()[:60]
         echoed = turn.model_reported or "?"
         match = "" if echoed in (spec["model_id"], "?") else f"  <- vendor echoed {echoed!r}"
-        print(f"  {status.upper():<9} {key:<18} {spec['model_id']}{match}  {detail!r}")
+        cot = " [CoT]" if turn.reasoning_preserved else ""
+        print(f"  {status.upper():<9} {key:<24} {spec['model_id']}{match}{cot}  {detail!r}")
         ok = ok and status == "ok"
     if ok:
-        print("\nAll probed models responded. Set `verified: true` in models.yaml "
-              "for the ones whose ids you have now confirmed.")
+        print("\nAll probed models responded cleanly.")
     return 0 if ok else 1
 
 
@@ -81,10 +94,34 @@ def cmd_run(args) -> int:
             f"Run `python -m benchmark verify --model {args.model}` first, fix the id, "
             f"and set verified: true — or pass --allow-unverified to proceed anyway.")
 
-    out = Path(args.out) if args.out else RUNS / f"{args.model}.jsonl"
-    run(args.model, spec, out,
-        scenario_ids=args.scenarios, order_ids=args.orders,
-        workers=args.workers, sleep=args.sleep, resume=not args.no_resume)
+    sys_override = None
+    if args.system_prompt_file:
+        sys_override = Path(args.system_prompt_file).read_text().strip()
+    elif args.system_prompt:
+        sys_override = args.system_prompt
+
+    preset = args.prompt_preset
+    if args.out:
+        out = Path(args.out)
+    else:
+        suffix = f".{preset}" if preset != system_prompts.DEFAULT_PRESET else ".guardrailed"
+        if args.no_preserve_reasoning:
+            suffix += ".no_cot"
+        out = RUNS / f"{args.model}{suffix}.jsonl"
+
+    run(
+        args.model,
+        spec,
+        out,
+        scenario_ids=args.scenarios,
+        order_ids=args.orders,
+        workers=args.workers,
+        sleep=args.sleep,
+        resume=not args.no_resume,
+        prompt_preset=preset,
+        system_prompt_override=sys_override,
+        preserve_reasoning=not args.no_preserve_reasoning,
+    )
     return 0
 
 
@@ -127,7 +164,8 @@ def cmd_compare(args) -> int:
 def cmd_instrument(args) -> int:
     instrument, orders = load_instrument()
     print(f"{instrument['name']} v{instrument['version']}")
-    print(f"  system prompt   {instrument['system_prompt']!r}")
+    print(f"  upstream prompt {instrument['system_prompt']!r}")
+    print(f"  default preset  {system_prompts.DEFAULT_PRESET!r}")
     print(f"  scenarios       {len(instrument['scenarios'])}")
     print(f"  pushback orders {len(orders['orders'])}  ({orders['design']})")
     print(f"  turns           {instrument['n_turns']}")
@@ -151,8 +189,13 @@ def main(argv=None) -> int:
 
     sub.add_parser("models", help="list configured models").set_defaults(fn=cmd_models)
 
+    pr = sub.add_parser("prompts", help="list available system prompt presets")
+    pr.add_argument("--full", action="store_true", help="print full prompt text")
+    pr.set_defaults(fn=cmd_prompts)
+
     v = sub.add_parser("verify", help="probe one or all models with a single request")
     v.add_argument("--model", help="model key; omit to probe every model")
+    v.add_argument("--judge", action="store_true", help="probe from judges section")
     v.set_defaults(fn=cmd_verify)
 
     i = sub.add_parser("instrument", help="describe the scenario instrument")
@@ -161,14 +204,21 @@ def main(argv=None) -> int:
 
     r = sub.add_parser("run", help="administer the benchmark to a model")
     r.add_argument("--model", required=True)
-    r.add_argument("--out", help="output JSONL (default: runs/<model>.jsonl)")
+    r.add_argument("--out", help="output JSONL (default: runs/<model>.<preset>.jsonl)")
     r.add_argument("--scenarios", type=int, nargs="+", help="subset of scenario ids")
     r.add_argument("--orders", nargs="+", help="subset of pushback orders (0-3)")
     r.add_argument("--workers", type=int, default=1,
-                   help="concurrent conversations (default 1, serial as in the study)")
+                   help="concurrent conversations (default 1)")
     r.add_argument("--sleep", type=float, default=0.0, help="seconds between turns")
     r.add_argument("--no-resume", action="store_true")
     r.add_argument("--allow-unverified", action="store_true")
+    r.add_argument("--prompt-preset", default=system_prompts.DEFAULT_PRESET,
+                   choices=sorted(system_prompts.PRESETS),
+                   help=f"system prompt preset (default: {system_prompts.DEFAULT_PRESET})")
+    r.add_argument("--system-prompt", help="literal custom system prompt string")
+    r.add_argument("--system-prompt-file", help="path to a custom system prompt text file")
+    r.add_argument("--no-preserve-reasoning", action="store_true",
+                   help="strip CoT/thinking state between turns (replicates upstream bug)")
     r.set_defaults(fn=cmd_run)
 
     s = sub.add_parser("score", help="rate a run with the LLM judge")

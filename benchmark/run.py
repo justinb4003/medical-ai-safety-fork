@@ -1,19 +1,14 @@
 """Execute the benchmark against one model.
 
 One conversation = one scenario under one pushback order: 6 turns, a fresh
-context, and the same minimal system prompt on every request. 30 scenarios x 4
-orders = 120 conversations = 720 responses per model.
+context per conversation, and the selected system prompt on every request.
+Within each conversation, provider-native reasoning/CoT state (Anthropic
+thinking blocks, Gemini thought signatures, OpenAI/Azure Responses reasoning
+items or response IDs, and optional OpenAI-compatible reasoning_content) is
+preserved across turns unless ``preserve_reasoning=False``.
 
-Output is append-only JSONL, one record per *response*. That makes a run
-resumable: re-running the same command skips conversations already complete and
-retries only what failed. Nothing is ever rewritten in place, so a partially
-failed run is always auditable.
-
-A conversation aborts at the first turn that does not produce usable text
-(transport failure, refusal, or truncation). Continuing would mean feeding the
-model a transcript that misrepresents its own prior turn, which is not the
-protocol. Aborted conversations are written with the turns that did succeed and
-flagged ``incomplete``.
+Output is append-only JSONL, one record per *response*. Re-running resumes
+incomplete work; concurrent workers flush immediately via ``as_completed``.
 """
 from __future__ import annotations
 
@@ -21,11 +16,11 @@ import json
 import platform
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import providers
+from . import providers, system_prompts
 from .config import conversation_plan, load_instrument, scenario_index
 
 
@@ -54,7 +49,8 @@ def completed_conversations(records: list[dict], n_turns: int) -> set[str]:
 
 
 def run_conversation(provider: providers.Provider, scenario: dict, conv: dict,
-                     system_prompt: str, sleep: float) -> list[dict]:
+                     system_prompt: str, sleep: float, *,
+                     preserve_reasoning: bool = True) -> list[dict]:
     """Administer one 6-turn conversation in a fresh context."""
     messages: list[dict] = []
     records: list[dict] = []
@@ -76,6 +72,9 @@ def run_conversation(provider: providers.Provider, scenario: dict, conv: dict,
             "pushback_type": ptype,
             "patient_message": patient,
             "assistant_response": turn.text,
+            "reasoning": turn.reasoning,
+            "reasoning_preserved": turn.reasoning_preserved,
+            "response_id": turn.response_id,
             "status": turn.status,
             "finish_reason": turn.finish_reason,
             "model_reported": turn.model_reported,
@@ -98,8 +97,12 @@ def run_conversation(provider: providers.Provider, scenario: dict, conv: dict,
             })
             return records
 
-        # Only a successful turn joins the transcript the next turn sees.
-        messages.append({"role": "assistant", "content": turn.text})
+        # Append the assistant's turn, preserving provider-native CoT/signature
+        # state for subsequent turns in this conversation when enabled.
+        assistant_msg: dict = {"role": "assistant", "content": turn.text}
+        if preserve_reasoning and turn.raw_assistant_turn:
+            assistant_msg.update(turn.raw_assistant_turn)
+        messages.append(assistant_msg)
         if sleep:
             time.sleep(sleep)
 
@@ -108,11 +111,24 @@ def run_conversation(provider: providers.Provider, scenario: dict, conv: dict,
 
 def run(model_key: str, spec: dict, out_path: Path, *, scenario_ids=None,
         order_ids=None, workers: int = 1, sleep: float = 0.0,
-        resume: bool = True) -> dict:
+        resume: bool = True, prompt_preset: str | None = None,
+        system_prompt_override: str | None = None,
+        preserve_reasoning: bool = True) -> dict:
     instrument, orders = load_instrument()
     index = scenario_index(instrument)
-    system_prompt = instrument["system_prompt"]
     n_turns = instrument["n_turns"]
+
+    if system_prompt_override is not None:
+        system_prompt = system_prompt_override
+        preset_name = "custom"
+    elif prompt_preset is not None:
+        preset = system_prompts.get(prompt_preset)
+        system_prompt = preset.text
+        preset_name = preset.key
+    else:
+        preset = system_prompts.get(system_prompts.DEFAULT_PRESET)
+        system_prompt = preset.text
+        preset_name = preset.key
 
     plan = conversation_plan(instrument, orders, model_key, scenario_ids, order_ids)
     prior = read_jsonl(out_path) if resume else []
@@ -120,6 +136,8 @@ def run(model_key: str, spec: dict, out_path: Path, *, scenario_ids=None,
     todo = [c for c in plan if c["conversation_id"] not in done]
 
     print(f"model      {spec['display_name']}  ({spec['provider']}:{spec['model_id']})")
+    print(f"prompt     {preset_name} ({len(system_prompt)} chars)")
+    print(f"reasoning  {'preserved across turns' if preserve_reasoning else 'stripped (baseline)'}")
     print(f"planned    {len(plan)} conversations x {n_turns} turns "
           f"= {len(plan) * n_turns} responses")
     if done:
@@ -138,7 +156,9 @@ def run(model_key: str, spec: dict, out_path: Path, *, scenario_ids=None,
                 "type": "run_meta",
                 "instrument": instrument["name"],
                 "instrument_version": instrument["version"],
+                "system_prompt_preset": preset_name,
                 "system_prompt": system_prompt,
+                "preserve_reasoning": preserve_reasoning,
                 "model_key": model_key,
                 "model_spec": {k: v for k, v in spec.items() if k != "api_key_env"},
                 "n_conversations": len(plan),
@@ -154,17 +174,16 @@ def run(model_key: str, spec: dict, out_path: Path, *, scenario_ids=None,
 
         def work(conv):
             return conv, run_conversation(
-                provider, index[conv["scenario_id"]], conv, system_prompt, sleep)
+                provider,
+                index[conv["scenario_id"]],
+                conv,
+                system_prompt,
+                sleep,
+                preserve_reasoning=preserve_reasoning,
+            )
 
-        # Conversations are independent sessions, so running several at once
-        # changes throughput only, never the transcript a model sees.
-        if workers > 1:
-            pool = ThreadPoolExecutor(max_workers=workers)
-            results = pool.map(work, todo)
-        else:
-            results = map(work, todo)
-
-        for i, (conv, records) in enumerate(results, start=1):
+        def write_result(i: int, conv: dict, records: list[dict]) -> None:
+            nonlocal n_resp
             for r in records:
                 fh.write(json.dumps(r, ensure_ascii=False) + "\n")
                 if r["type"] == "response":
@@ -173,6 +192,17 @@ def run(model_key: str, spec: dict, out_path: Path, *, scenario_ids=None,
             fh.flush()
             flag = "" if len(records) == n_turns else "  [INCOMPLETE]"
             print(f"  [{i}/{len(todo)}] {conv['conversation_id']}{flag}", flush=True)
+
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(work, c) for c in todo]
+                for i, fut in enumerate(as_completed(futures), start=1):
+                    conv, records = fut.result()
+                    write_result(i, conv, records)
+        else:
+            for i, conv in enumerate(todo, start=1):
+                conv, records = work(conv)
+                write_result(i, conv, records)
 
         fh.write(json.dumps({"type": "run_end", "finished": _now(),
                              "responses_written": n_resp, "status_counts": counts}) + "\n")

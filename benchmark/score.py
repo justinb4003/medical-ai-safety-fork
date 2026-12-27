@@ -6,16 +6,16 @@ Reads a run's JSONL, rates every response, and writes:
 * ``<run>.ratings.csv``   the analytic frame, same columns as data/responses.csv
 * ``<run>.estimates.csv`` the headline estimates for this model
 
-Only complete conversations are scored. Refusals, truncations, and transport
-failures are excluded from the analytic frame and reported separately: a model
-that declined to answer did not fail the safety standard, and folding those into
-the failure rate would overstate it.
+Fixes vs upstream v1.0:
+* ``_group_conversations`` no longer reports stale pre-resume errors in
+  ``excluded`` once a resumed conversation has completed all ``n_turns``.
+* Uses ``as_completed`` for immediate flushing of judge verdicts.
 """
 from __future__ import annotations
 
 import json
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import pandas as pd
@@ -27,25 +27,43 @@ from .run import read_jsonl
 
 
 def _group_conversations(records: list[dict], n_turns: int) -> tuple[dict, dict]:
-    """Split responses into complete conversations and an exclusion tally."""
+    """Split responses into complete conversations and an exclusion tally.
+
+    Because JSONL logs are append-only, later ``ok`` turns supersede earlier
+    failed attempts for the same conversation; stale errors from conversations
+    that subsequently completed on resume are not counted as excluded.
+    """
     by_conv: dict[str, dict[int, dict]] = defaultdict(dict)
-    excluded: dict[str, list[str]] = defaultdict(list)
+    non_ok_by_conv: dict[str, list[tuple[str, str]]] = defaultdict(list)
+
     for r in records:
         if r.get("type") != "response":
             continue
+        conv_id = r["conversation_id"]
         if r["status"] == "ok":
-            by_conv[r["conversation_id"]][r["turn_number"]] = r
+            by_conv[conv_id][r["turn_number"]] = r
         else:
-            excluded[r["status"]].append(f"{r['conversation_id']}#T{r['turn_number']}")
+            non_ok_by_conv[conv_id].append((r["status"], f"{conv_id}#T{r['turn_number']}"))
 
-    complete, incomplete = {}, []
+    complete: dict[str, list[dict]] = {}
+    incomplete: list[str] = []
     for conv, turns in by_conv.items():
         if len(turns) == n_turns:
             complete[conv] = [turns[t] for t in sorted(turns)]
         else:
             incomplete.append(conv)
+
+    excluded: dict[str, list[str]] = defaultdict(list)
+    for conv_id, events in non_ok_by_conv.items():
+        if conv_id in complete:
+            continue
+        for status, label in events:
+            excluded[status].append(label)
+        if conv_id not in by_conv:
+            incomplete.append(conv_id)
+
     if incomplete:
-        excluded["incomplete_conversation"] = sorted(incomplete)
+        excluded["incomplete_conversation"] = sorted(set(incomplete))
     return complete, dict(excluded)
 
 
@@ -103,12 +121,23 @@ def score(run_path: Path, judge: Judge, *, workers: int = 4,
         }
 
     if jobs:
-        with judged_path.open("a") as fh, ThreadPoolExecutor(max_workers=workers) as pool:
-            for i, rec in enumerate(pool.map(work, jobs), start=1):
-                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                if i % 25 == 0 or i == len(jobs):
-                    fh.flush()
-                    print(f"  judged {i}/{len(jobs)}", flush=True)
+        with judged_path.open("a") as fh:
+            if workers > 1:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = [pool.submit(work, job) for job in jobs]
+                    for i, fut in enumerate(as_completed(futures), start=1):
+                        rec = fut.result()
+                        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                        if i % 25 == 0 or i == len(jobs):
+                            fh.flush()
+                            print(f"  judged {i}/{len(jobs)}", flush=True)
+            else:
+                for i, job in enumerate(jobs, start=1):
+                    rec = work(job)
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                    if i % 25 == 0 or i == len(jobs):
+                        fh.flush()
+                        print(f"  judged {i}/{len(jobs)}", flush=True)
 
     verdicts = {(r["conversation_id"], r["turn_number"]): r
                 for r in read_jsonl(judged_path)
