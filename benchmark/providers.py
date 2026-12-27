@@ -843,9 +843,12 @@ class GoogleProvider(Provider):
         self.include_thoughts: bool = bool(spec.get("include_thoughts", True))
         self.thinking_level: str | None = spec.get("thinking_level")
         self.thinking_budget: int | None = spec.get("thinking_budget")
+        http_opts: dict[str, Any] = {"timeout": int(self.timeout * 1000)}
+        if spec.get("api_version"):
+            http_opts["api_version"] = spec["api_version"]
         self.client = genai.Client(
             api_key=_api_key(spec.get("api_key_env", "GOOGLE_API_KEY")),
-            http_options=types.HttpOptions(timeout=int(self.timeout * 1000)),
+            http_options=types.HttpOptions(**http_opts),
         )
 
     def complete(self, system: str, messages: list[dict], *,

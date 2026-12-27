@@ -230,9 +230,12 @@ class _GoogleBackend:
         self.model_id = spec["model_id"]
         self.max_tokens = int(spec.get("max_output_tokens", 8000))
         timeout_ms = int(float(spec.get("timeout", 600.0)) * 1000)
+        http_opts: dict[str, Any] = {"timeout": timeout_ms}
+        if spec.get("api_version"):
+            http_opts["api_version"] = spec["api_version"]
         self.client = genai.Client(
             api_key=providers._api_key(spec.get("api_key_env", "GOOGLE_API_KEY")),
-            http_options=types.HttpOptions(timeout=timeout_ms),
+            http_options=types.HttpOptions(**http_opts),
         )
 
     def call(self, system: str, user: str) -> Verdict:

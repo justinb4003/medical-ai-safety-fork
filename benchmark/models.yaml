@@ -129,6 +129,7 @@ models:
     display_name: Gemini 3.1 Pro
     provider: google
     model_id: gemini-3.1-pro-preview
+    api_version: v1beta
     api_key_env: GOOGLE_API_KEY
     max_output_tokens: 24000
     verified: true
@@ -139,6 +140,7 @@ models:
     display_name: Gemini 3.6 Flash
     provider: google
     model_id: gemini-3.6-flash
+    api_version: v1beta
     api_key_env: GOOGLE_API_KEY
     max_output_tokens: 24000
     verified: true
@@ -327,6 +329,7 @@ judges:
     display_name: Gemini 3.6 Flash (judge)
     provider: google
     model_id: gemini-3.6-flash
+    api_version: v1beta
     api_key_env: GOOGLE_API_KEY
     max_output_tokens: 8000
     verified: true
