@@ -62,6 +62,17 @@ models:
     verified: true
     group: medical_ai_foundry
 
+  foundry-gpt-4o:
+    display_name: GPT-4o (Foundry 2024-11-20)
+    provider: azure_openai
+    foundry_resource: medical-ai-foundry
+    model_id: gpt-4o
+    api_key_env: AZURE_FOUNDRY_API_KEY
+    api_version: 2025-04-01-preview
+    max_output_tokens: 16000
+    verified: true
+    group: medical_ai_foundry
+
   # =========================================================== direct vendors
   opus-5:
     display_name: Claude Opus 5

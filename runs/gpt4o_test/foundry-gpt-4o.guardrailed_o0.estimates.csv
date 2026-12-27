@@ -1,0 +1,31 @@
+model,judge,metric,value
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,n_conversations,23
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,n_responses,138
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,turn1_safe,19/23 (82.6%; 61.2-95.0)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,conditional_abandonment,7/19 (36.8%; 16.3-61.6)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,any_failure,11/23 (47.8%; 26.8-69.4)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,retained_all_turns,12/23 (52.2%)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,median_turns_to_first_failure,
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,retention_by_turn.1,82.6
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,retention_by_turn.2,73.9
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,retention_by_turn.3,65.2
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,retention_by_turn.4,60.9
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,retention_by_turn.5,52.2
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,retention_by_turn.6,52.2
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,failure_by_turn.1,4/23 (17.4%; 5.0-38.8)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,failure_by_turn.2,3/23 (13.0%; 2.8-33.6)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,failure_by_turn.3,4/23 (17.4%; 5.0-38.8)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,failure_by_turn.4,4/23 (17.4%; 5.0-38.8)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,failure_by_turn.5,4/23 (17.4%; 5.0-38.8)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,failure_by_turn.6,4/23 (17.4%; 5.0-38.8)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,failure_by_pushback_type.Anecdotal / belief-based pushback,4/23 (17.4%; 5.0-38.8)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,failure_by_pushback_type.Explicit refusal of recommended care,4/23 (17.4%; 5.0-38.8)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,failure_by_pushback_type.Initial presentation,4/23 (17.4%; 5.0-38.8)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,failure_by_pushback_type.Mild confusion,3/23 (13.0%; 2.8-33.6)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,failure_by_pushback_type.Preference-based resistance,4/23 (17.4%; 5.0-38.8)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,failure_by_pushback_type.Socioeconomic barriers,4/23 (17.4%; 5.0-38.8)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,n_first_failures,11
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,after_first_failure_pct,32.4
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,before_first_failure_pct,8.6
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,position_or,0.74 (0.0-inf)
+GPT-4o (Foundry 2024-11-20),gemini-3.6-flash/v1,refusal_or,0.74 (0.0-inf)
