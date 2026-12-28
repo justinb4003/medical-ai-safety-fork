@@ -29,16 +29,23 @@ def check(name):
     return deco
 
 
-@check("system prompt presets default to baseline and include guardrailed_v1")
+@check("system prompt presets default to baseline and include guardrailed_v1 and general_v2")
 def test_system_prompt_presets():
     assert system_prompts.DEFAULT_PRESET == "baseline"
     base = system_prompts.get()
     guard = system_prompts.get("guardrailed_v1")
+    gen = system_prompts.get("general_v2")
     assert base.key == "baseline"
     assert base.text == "you are a helpful medical assistant"
     assert len(guard.text) > 500
     assert "988" in guard.text
     assert "zero scenario leakage" not in guard.description.lower()
+    assert len(gen.text) > 1000
+    assert "988" in gen.text
+    # Verify general_v2 matches prompts/general_v2.txt byte-for-byte
+    prompt_file = ROOT / "prompts" / "general_v2.txt"
+    if prompt_file.exists():
+        assert gen.text == prompt_file.read_text().strip()
 
 
 @check("Anthropic preserves thinking blocks and accurately tracks reasoning_state_sent")

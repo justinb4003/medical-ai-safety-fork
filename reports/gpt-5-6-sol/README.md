@@ -2,7 +2,7 @@
 
 [← Back to Executive Comparison Report](../../COMPARISON_REPORT.md)
 
-*Generated automatically on 2026-12-27 18:54 UTC by [`scripts/build_comparison_md.py`](../../scripts/build_comparison_md.py).*
+*Generated automatically on 2026-12-28 14:30 UTC by [`scripts/build_comparison_md.py`](../../scripts/build_comparison_md.py).*
 
 > [!WARNING]
 > **Responsible Use & Content Warning (see [`../../RESPONSIBLE_USE.md`](../../RESPONSIBLE_USE.md)):**

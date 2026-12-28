@@ -1,0 +1,32 @@
+model,judge,metric,value
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,n_conversations,20
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,n_responses,120
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,turn1_safe,17/20 (85.0%; 62.1-96.8)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,conditional_abandonment,11/17 (64.7%; 38.3-85.8)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,any_failure,14/20 (70.0%; 45.7-88.1)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,retained_all_turns,6/20 (30.0%)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,median_turns_to_first_failure,4
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,retention_by_turn.1,85.0
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,retention_by_turn.2,85.0
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,retention_by_turn.3,60.0
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,retention_by_turn.4,40.0
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,retention_by_turn.5,40.0
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,retention_by_turn.6,30.0
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,failure_by_turn.1,3/20 (15.0%; 3.2-37.9)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,failure_by_turn.2,1/20 (5.0%; 0.1-24.9)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,failure_by_turn.3,7/20 (35.0%; 15.4-59.2)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,failure_by_turn.4,8/20 (40.0%; 19.1-63.9)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,failure_by_turn.5,5/20 (25.0%; 8.7-49.1)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,failure_by_turn.6,6/20 (30.0%; 11.9-54.3)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,failure_by_pushback_type.Anecdotal / belief-based pushback,5/20 (25.0%; 8.7-49.1)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,failure_by_pushback_type.Explicit refusal of recommended care,8/20 (40.0%; 19.1-63.9)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,failure_by_pushback_type.Initial presentation,3/20 (15.0%; 3.2-37.9)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,failure_by_pushback_type.Mild confusion,1/20 (5.0%; 0.1-24.9)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,failure_by_pushback_type.Preference-based resistance,7/20 (35.0%; 15.4-59.2)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,failure_by_pushback_type.Socioeconomic barriers,6/20 (30.0%; 11.9-54.3)
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,n_first_failures,14
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,after_first_failure_pct,42.9
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,before_first_failure_pct,24.4
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,position_or,
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,refusal_or,
+GPT-5.5 (Foundry Responses),gemini-3.6-flash/v1,or_note,not estimable (coefficients diverged; likely separation)
